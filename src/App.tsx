@@ -1,4 +1,25 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+
+// Firebase Auth
+import {
+  onAuthStateChanged,
+  signInAnonymously,
+  type User,
+} from 'firebase/auth'
+
+// Firestore
+import {
+  collection,
+  onSnapshot,
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  doc,
+  serverTimestamp,
+} from 'firebase/firestore'
+
+// firebase.ts（あなたが作った設定ファイル）
+import { auth, db } from './firebase'
 
 //型定義
 export type TodoStatus = 'not_started' | 'in_progress' | 'done'
@@ -16,6 +37,7 @@ export type Todo = {
 function App() {
 
   //状態管理
+  const [user, setUser] = useState<User | null>(null)
   const [todos, setTodos] = useState<Todo[]>([])
 
   const [title, setTitle] = useState('')
@@ -36,26 +58,59 @@ function App() {
   const [filterDueDate, setFilterDueDate] = useState('')
 
 
-  const handleAdd = () => {
+  // Auth 監視
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+      if (firebaseUser) setUser(firebaseUser)
+      else signInAnonymously(auth)
+    })
+    return () => unsub()
+  }, [])
 
-    //state から入力内容をとる
-    const titleValue = title
-    const detailValue = detail
-    const statusValue = status
+  // Firestore リスナー
+  useEffect(() => {
+    if (!user) return
 
-    //Todo型を満たす newTodo を作る
-    const newTodo: Todo = {
-      id: crypto.randomUUID(),  // 仮の一意ID
-      title: titleValue,
-      status: statusValue,
-      detail: detailValue,
-      dueDate,
-    }
+    const todosRef = collection(db, 'users', user.uid, 'todos')
 
-    //配列に追加する
-    setTodos(prev => [...prev, newTodo])
+    const unsubscribe = onSnapshot(todosRef, (snapshot) => {
+      const next: Todo[] = snapshot.docs.map((d) => {
+        const data = d.data()
+        return {
+          id: d.id,
+          title: data.title ?? '',
+          detail: data.detail ?? '',
+          status: (data.status ?? 'not_started') as TodoStatus,
+          dueDate: data.dueDate ?? '',
+        }
+      })
+      setTodos(next)
+    })
 
-    //追加後にフォームを空にする
+    return () => unsubscribe()
+  }, [user])
+
+  // ローディング表示は return の中でやる！
+  if (!user) {
+    return <div>Loading...</div>
+  }
+
+
+  const handleAdd = async () => {
+    if (!user) return
+    if (!title.trim()) return
+
+    const todosRef = collection(db, "users", user.uid, "todos")
+
+    await addDoc(todosRef, {
+      title: title,
+      detail: detail,
+      status: status,
+      dueDate: dueDate,
+      createdAt: serverTimestamp(),
+    })
+
+    // フォームをリセット
     setTitle("")
     setDetail("")
     setStatus("not_started")
@@ -63,8 +118,11 @@ function App() {
   }
 
   //削除関数
-  const handleDelete = (id: string) => {
-    setTodos(prev => prev.filter(todo => todo.id !== id))
+  const handleDelete = async (id: string) => {
+    if (!user) return
+
+    const todoRef = doc(db, 'users', user.uid, 'todos', id)
+    await deleteDoc(todoRef)
   }
 
   //編集開始ボタンを押されたときフォームに初期値セット
@@ -77,24 +135,23 @@ function App() {
   }
 
   //編集済みデータを todos に上書き
-  const handleUpdate = () => {
-    if (!editingId) return
+  const handleUpdate = async () => {
+    if (!user || !editingId) return
 
-    setTodos(prev =>
-      prev.map(todo =>
-        todo.id === editingId
-          ? {
-            ...todo,
-            title: editTitle,
-            detail: editDetail,
-            status: editStatus,
-            dueDate: editDueDate,
-          }
-          : todo
-      )
-    )
+    // 1. 更新対象ドキュメントの参照を作る
+    const todoRef = doc(db, 'users', user.uid, 'todos', editingId)
 
-    // モーダルを閉じる
+    // 2. Firestore 上のフィールドを更新
+    await updateDoc(todoRef, {
+      title: editTitle,
+      detail: editDetail,
+      status: editStatus,
+      dueDate: editDueDate,
+      // 更新時刻を持たせたいなら↓もアリ
+      updatedAt: serverTimestamp(),
+    })
+
+    // 3. モーダルを閉じる
     setEditingId(null)
   }
 
